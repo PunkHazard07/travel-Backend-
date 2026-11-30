@@ -88,7 +88,7 @@ const confirmBookingPaid = async (booking: BookingDocument, paymentData: Payment
         {
             _id: booking._id,
             paymentStatus: { $in: OPEN_PAYMENT_STATES },
-            status: { $ne: "cancelled" },
+            status: "pending",
         },
         {
             $set: {
