@@ -5,6 +5,7 @@ import { mapDuffelFlightOffer } from "../utils/mapper.js";
 import { validateHotelBookingInput } from "../utils/hotelBooking.js";
 import { FlightPriceError } from "../utils/flightPricing.js";
 import { fetchFlightQuote, FlightQuoteError } from "../utils/flightQuote.js";
+import { validateAndAssignPassengers } from "../utils/flightPassengers.js";
 
 let duffelService: any = null;
 const getDuffel = (): any => {
@@ -76,6 +77,9 @@ export const createFlightBooking = async (req: Request, res: Response) => {
 
         const { offer, total } = quote;
 
+        // Checked against the real Duffel offer, before any booking exists or any money moves.
+        const validatedPassengers = validateAndAssignPassengers(passengers, offer);
+
         if (totalPrice !== undefined && Math.abs(Number(totalPrice) - total.total) > Math.max(1, total.total * 0.01)) {
             console.warn(
                 `Client-supplied flight total ${totalPrice} differs from Duffel total ${total.total} ${total.currency} (offer ${flightOffer.offerId}); using Duffel's.`
@@ -102,7 +106,7 @@ export const createFlightBooking = async (req: Request, res: Response) => {
                     designator: s?.designator,
                     passengerId: s?.passengerId,
                 })),
-                passengers,
+                passengers: validatedPassengers,
             },
             total.total
         );

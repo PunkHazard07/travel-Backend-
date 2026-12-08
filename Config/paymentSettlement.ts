@@ -107,7 +107,7 @@ const confirmBookingPaid = async (booking: BookingDocument, paymentData: Payment
         },
         { new: true}
     );
-if (!claimed) {
+    if (!claimed) {
         const current = await latest();
         if (OPEN_PAYMENT_STATES.includes(current.paymentStatus)) {
             if (current.status === "cancelled") {
