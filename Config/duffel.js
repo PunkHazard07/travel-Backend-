@@ -243,6 +243,16 @@ async getSeatMap(offerId) {
     }
   }
 
+  async getOrder(orderId) {
+    try {
+      if (!orderId) throw new Error("orderId is required");
+      const response = await this.client.orders.get(orderId);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this._handleError(error, "createOrder");
+    }
+  }
+
   _handleError(error, methodName) {
     console.error(`DuffelService.${methodName} error:`, error);
 

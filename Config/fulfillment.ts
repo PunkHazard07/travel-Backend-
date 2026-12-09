@@ -36,9 +36,11 @@ export const outcomeToSet = (outcome: ProviderOutcome, now: Date = new Date()): 
                 fulfillmentStatus: "unknown",
                 fulfillmentReason: outcome.reason,
                 fulfillmentCheckedAt: now,
+                ...(outcome.providerBookingId ? { providerBookingId: outcome.providerBookingId } : {}),
+                ...(outcome.providerData ? { providerData: outcome.providerData } : {}),
             };
-    }
-};
+        }
+    };
 
 // Writes the supplier outcome, only if the booking is still in one of the `from` states
 // (so two writers can never overwrite each other's result). Retries transient DB errors.
