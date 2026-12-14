@@ -1,5 +1,6 @@
 import { Duffel } from "@duffel/api";
 import dotenv from "dotenv";
+import { parseSearchPassengers, toDuffelSearchPassengers } from "../utils/flightSearchPassengers.js";
 
 dotenv.config();
 
@@ -50,30 +51,9 @@ async searchFlightOffers(searchParams) {
         throw new Error("returnDate must be in YYYY-MM-DD format");
       }
 
-      const passengers = [];
-
-      //add adults
-      for (let i = 0; i < adults; i++) {
-      passengers.push({ type: "adult" });
-    }
-    
-     // Add children with ages
-    for (let i = 0; i < children; i++) {
-      const age = (childrenAges && childrenAges[i]) ? parseInt(childrenAges[i]) : 10;
-      passengers.push({ 
-        type: "child", 
-        age: age  // Age must be a number, not a string
-      });
-    }
-
-        // Add infants with ages
-    for (let i = 0; i < infants; i++) {
-      const age = (infantAges && infantAges[i]) ? parseInt(infantAges[i]) : 1;
-      passengers.push({ 
-        type: "infant", 
-        age: age  // Age must be a number
-      });
-    }
+      const passengers = toDuffelSearchPassengers(
+        parseSearchPassengers({ adults, children, infants, childrenAges, infantAges })
+      );
 
       //build slices (Duffel's term for legs / directions)
       const slices = [

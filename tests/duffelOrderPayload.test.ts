@@ -10,7 +10,7 @@ const passenger = (overrides: any = {}) => ({
   gender: "m",
   email: "tony@example.com",
   phoneNumber: "+442080160508",
-  infantPassengerId: null,
+  accompanyingAdultId: null,
   identityDocument: {},
   ...overrides,
 });
@@ -88,21 +88,107 @@ describe("buildDuffelOrderPayload", () => {
     ]);
   });
 
-  it("links an infant to its adult", () => {
+  it("sets infant_passenger_id on the adult the infant names, whatever the order, keeping every Duffel id", () => {
+    const adultOne = passenger({ duffelId: "pas_a1" });
+    const adultTwo = passenger({ duffelId: "pas_a2", givenName: "Pepper" });
+    const baby = passenger({
+      duffelId: "pas_i1",
+      passengerType: "infant",
+      givenName: "Morgan",
+      accompanyingAdultId: "pas_a2",
+    });
+
+    const payload = buildDuffelOrderPayload(booking({}, { passengers: [baby, adultOne, adultTwo] }));
+    const byId = Object.fromEntries(payload.passengers.map((p) => [p.id, p]));
+
+    expect(payload.passengers.map((p) => p.id)).toEqual(["pas_i1", "pas_a1", "pas_a2"]);
+    expect(byId.pas_a2.infant_passenger_id).toBe("pas_i1");
+    expect(byId.pas_a1.infant_passenger_id).toBeUndefined();
+    expect(byId.pas_i1.infant_passenger_id).toBeUndefined();
+  });
+
+  it("gives two adults their own infants", () => {
     const payload = buildDuffelOrderPayload(
       booking(
         {},
         {
           passengers: [
-            passenger({ infantPassengerId: "pas_i1" }),
-            passenger({ duffelId: "pas_i1", passengerType: "infant", givenName: "Morgan", infantPassengerId: null }),
+            passenger({ duffelId: "pas_a1" }),
+            passenger({ duffelId: "pas_a2", givenName: "Pepper" }),
+            passenger({ duffelId: "pas_i1", passengerType: "infant", givenName: "Morgan", accompanyingAdultId: "pas_a2" }),
+            passenger({ duffelId: "pas_i2", passengerType: "infant", givenName: "Sam", accompanyingAdultId: "pas_a1" }),
+          ],
+        }
+      )
+    );
+    const byId = Object.fromEntries(payload.passengers.map((p) => [p.id, p]));
+
+    expect(byId.pas_a1.infant_passenger_id).toBe("pas_i2");
+    expect(byId.pas_a2.infant_passenger_id).toBe("pas_i1");
+  });
+
+  it("does not send a child's accompanying adult to Duffel", () => {
+    const payload = buildDuffelOrderPayload(
+      booking(
+        {},
+        {
+          passengers: [
+            passenger({ duffelId: "pas_a1" }),
+            passenger({ duffelId: "pas_c1", passengerType: "child", givenName: "Kid", accompanyingAdultId: "pas_a1" }),
           ],
         }
       )
     );
 
-    expect(payload.passengers[0].infant_passenger_id).toBe("pas_i1");
-    expect(payload.passengers[1].infant_passenger_id).toBeUndefined();
+    expect(payload.passengers.some((p) => "infant_passenger_id" in p)).toBe(false);
+    expect(JSON.stringify(payload)).not.toContain("accompanying");
+  });
+
+  it("rejects an infant without a valid adult, or two infants on one adult", () => {
+    const code = (passengers: any[]) => catchError(() => buildDuffelOrderPayload(booking({}, { passengers }))).code;
+    const baby = (overrides: any = {}) =>
+      passenger({ duffelId: "pas_i1", passengerType: "infant", givenName: "Morgan", accompanyingAdultId: "pas_a1", ...overrides });
+    const adultOne = passenger({ duffelId: "pas_a1" });
+    const kid = passenger({ duffelId: "pas_c1", passengerType: "child", givenName: "Kid" });
+
+    expect(code([adultOne, baby({ accompanyingAdultId: null })])).toBe("invalid_infant_association");
+    expect(code([adultOne, baby({ accompanyingAdultId: undefined })])).toBe("invalid_infant_association");
+    expect(code([adultOne, baby({ accompanyingAdultId: "pas_zzz" })])).toBe("invalid_infant_association");
+    expect(code([adultOne, kid, baby({ accompanyingAdultId: "pas_c1" })])).toBe("invalid_infant_association");
+    expect(code([adultOne, baby(), baby({ duffelId: "pas_i2", givenName: "Sam" })])).toBe("invalid_infant_association");
+  });
+
+  it("builds an order for a young person travelling alone, with no infant link and their parent's contact", () => {
+    const payload = buildDuffelOrderPayload(
+      booking(
+        {},
+        {
+          passengers: [
+            passenger({
+              duffelId: "pas_t1",
+              givenName: "Tunde",
+              familyName: "Bello",
+              bornOn: "2011-06-01",
+              email: "parent@example.com",
+              phoneNumber: "+2348012345678",
+            }),
+          ],
+        }
+      )
+    );
+
+    expect(payload.passengers).toEqual([
+      {
+        id: "pas_t1",
+        title: "mr",
+        given_name: "Tunde",
+        family_name: "Bello",
+        born_on: "2011-06-01",
+        gender: "m",
+        email: "parent@example.com",
+        phone_number: "+2348012345678",
+      },
+    ]);
   });
 
   it("omits an empty identity document and sends a real one", () => {

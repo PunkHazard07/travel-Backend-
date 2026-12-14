@@ -1,5 +1,6 @@
 import type { FlightPassenger, IdentityDocument, PassengerKind } from "../Model/booking.js";
 import { BookingError } from "./bookingError.js";
+import { LONE_TRAVELLER_MIN_AGE, MAX_PASSENGERS } from "./flightSearchPassengers.js";
 
 export interface PassengerIssue {
     index: number;
@@ -7,12 +8,7 @@ export interface PassengerIssue {
     message: string;
 }
 
-const MAX_PASSENGERS = 9;
-
-const INFANT_MAX_AGE_AT_LAST_FLIGHT = 1;
-const CHILD_MIN_AGE_AT_FIRST_FLIGHT = 2;
-const CHILD_MAX_AGE_AT_LAST_FLIGHT = 17;
-const ADULT_MIN_AGE_AT_FIRST_FLIGHT = 12;
+const ADULT_MIN_AGE = 18;
 
 const TITLES = ["mr", "ms", "mrs", "miss", "dr"];
 const NAME_PATTERN = /^[\p{L}\p{M}][\p{L}\p{M}' .-]*$/u;
@@ -25,6 +21,24 @@ interface YMD {
     y: number;
     m: number;
     d: number;
+}
+
+interface OfferSlot {
+    id: string;
+    kind: PassengerKind;
+    age: number | null;
+}
+
+interface Parsed {
+    givenName: string;
+    familyName: string;
+    title: string;
+    gender: "m" | "f";
+    bornOn: string;
+    age: number | null;
+    email: string;
+    phoneNumber: string;
+    identityDocument?: IdentityDocument;
 }
 
 const parseYMD = (value: string): YMD | null => {
@@ -64,63 +78,47 @@ const toKind = (raw: unknown): PassengerKind | null => {
     return null;
 };
 
-const slotKind = (slot: any): PassengerKind | null => {
-    const byType = toKind(slot?.type);
-    if (byType) return byType;
-    if (Number.isInteger(slot?.age)) {
-        if (slot.age < 2) return "infant";
-        if (slot.age < 12) return "child";
-        return "adult";
-    }
-    return null;
-};
-
-const travelWindow = (offer: any, now: Date): { first: YMD; last: YMD } => {
-    const dates: YMD[] = [];
-    const slices = Array.isArray(offer?.slices) ? offer.slices : [];
-    for (const slice of slices) {
-        const segments = Array.isArray(slice?.segments) ? slice.segments : [];
-        for (const segment of segments) {
-            if (typeof segment?.departing_at === "string") {
-                const parsed = parseYMD(segment.departing_at.slice(0, 10));
-                if (parsed) dates.push(parsed);
-            }
-        }
-    }
-    if (dates.length === 0) {
-        const today = parseYMD(now.toISOString().slice(0, 10)) as YMD;
-        return { first: today, last: today };
-    }
-    dates.sort(compareYMD);
-    return { first: dates[0], last: dates[dates.length - 1] };
-};
-
-const slotsFromOffer = (offer: any): Record<PassengerKind, string[]> => {
-    const slots: Record<PassengerKind, string[]> = { adult: [], child: [], infant: [] };
+// Duffel's offer lists one slot per traveller with an id, a type and the age the offer was priced for.
+// `type` and `age` can each be null, so fall back to the other one.
+const slotsFromOffer = (offer: any): OfferSlot[] => {
     if (!Array.isArray(offer?.passengers) || offer.passengers.length === 0) {
         throw new BookingError(502, "PROVIDER_BAD_RESPONSE", "The flight offer has no passenger data.");
     }
-    for (const slot of offer.passengers) {
-        const kind = slotKind(slot);
+    return offer.passengers.map((slot: any): OfferSlot => {
+        const age = Number.isInteger(slot?.age) ? (slot.age as number) : null;
+        const kind = toKind(slot?.type) ?? (age === null ? null : age < 2 ? "infant" : age < 12 ? "child" : "adult");
         if (!kind || typeof slot?.id !== "string" || !slot.id) {
             throw new BookingError(502, "PROVIDER_BAD_RESPONSE", "The flight offer has unusable passenger data.");
         }
-        slots[kind].push(slot.id);
+        return { id: slot.id, kind, age };
+    });
+};
+
+// Duffel measures a child's age on the departure date of the FINAL slice. A passport has to cover the whole trip.
+const travelDates = (offer: any, now: Date): { finalDeparture: YMD; tripEnd: YMD } => {
+    const dateOf = (value: unknown): YMD | null => (typeof value === "string" ? parseYMD(value.slice(0, 10)) : null);
+    const slices: any[] = Array.isArray(offer?.slices) ? offer.slices : [];
+
+    const all: YMD[] = [];
+    for (const slice of slices) {
+        for (const segment of Array.isArray(slice?.segments) ? slice.segments : []) {
+            const date = dateOf(segment?.departing_at);
+            if (date) all.push(date);
+        }
     }
-    return slots;
+    all.sort(compareYMD);
+
+    const today = parseYMD(now.toISOString().slice(0, 10)) as YMD;
+    const tripEnd = all.length > 0 ? all[all.length - 1] : today;
+    const finalDeparture = dateOf(slices[slices.length - 1]?.segments?.[0]?.departing_at) ?? tripEnd;
+    return { finalDeparture, tripEnd };
 };
 
-const countKinds = (kinds: PassengerKind[]): Record<PassengerKind, number> => {
-    const counts: Record<PassengerKind, number> = { adult: 0, child: 0, infant: 0 };
-    for (const kind of kinds) counts[kind] += 1;
-    return counts;
-};
+const describeSlot = (slot: OfferSlot) => ({ type: slot.kind, age: slot.age });
 
-type Draft = Omit<FlightPassenger, "duffelId" | "infantPassengerId">;
-
-// Turns the client's traveller list into the passengers Duffel expects, with the
-// Duffel passenger id for each one taken from the offer itself.
-// Throws a BookingError(400) listing every problem found, or 502 if the offer is unusable.
+// Turns the client's traveller list into the passengers Duffel expects. Each traveller is matched to a
+// passenger slot on the offer by age (the offer was priced for specific ages), and the slot gives the Duffel id
+// and passenger type. Throws a BookingError (400) listing every problem found, or 502 if the offer is unusable.
 export const validateAndAssignPassengers = (input: unknown, offer: any, now: Date = new Date()): FlightPassenger[] => {
     if (!Array.isArray(input) || input.length === 0 || input.length > MAX_PASSENGERS) {
         throw new BookingError(400, "INVALID_PASSENGERS", `Passengers must be a list of 1 to ${MAX_PASSENGERS} people`);
@@ -131,37 +129,28 @@ export const validateAndAssignPassengers = (input: unknown, offer: any, now: Dat
         issues.push({ index, field, message });
     };
     const invalid = () => new BookingError(400, "INVALID_PASSENGERS", "Some passenger details are missing or invalid.", { issues });
-
-    const rawKinds = input.map((p: any, index: number) => {
-        const kind = toKind(p?.type ?? p?.passengerType);
-        if (!kind) add(index, "type", "type must be adult, child or infant");
-        return kind;
-    })
-    if (issues.length > 0) throw invalid();
-    const kinds = rawKinds as PassengerKind[];
-
+    
     const slots = slotsFromOffer(offer);
-    const expected = { adult: slots.adult.length, child: slots.child.length, infant: slots.infant.length };
-    const received = countKinds(kinds);
-    if (expected.adult !== received.adult || expected.child !== received.child || expected.infant !== received.infant) {
+    if (slots.length !== input.length) {
         throw new BookingError(
             400,
             "PASSENGER_COUNT_MISMATCH",
-            "The passengers sent don't match the passengers on this flight offer.",
-            { expected, received }
+            "The number of passengers doesn't match this flight offer.",
+            { expected: slots.length, received: input.length }
         );
     }
-    if (expected.infant > expected.adult) {
+    // A slot typed "adult" with an age under 18 is a teenager the airline prices as an adult; only 18+ can take an infant.
+    const grownUpSlots = slots.filter((s) => s.kind === "adult" && (s.age === null || s.age >= ADULT_MIN_AGE));
+    if (slots.filter((s) => s.kind === "infant").length > grownUpSlots.length) {
         throw new BookingError(400, "INFANTS_EXCEED_ADULTS", "Each infant must travel with a different adult.");
     }
 
-    const { first, last } = travelWindow(offer, now);
+    const { finalDeparture, tripEnd } = travelDates(offer, now);
     const today = parseYMD(now.toISOString().slice(0, 10)) as YMD;
     const documentRequired = offer?.passenger_identity_documents_required === true;
 
-    const drafts: Draft[] = input.map((p: any, index: number) => {
-        const kind = kinds[index];
-
+    //pass 1: each traveller's own details
+    const parsed: Parsed[] = input.map((p: any, index: number): Parsed => {
         const givenName = firstOf(p, "firstName", "givenName", "first_name");
         const familyName = firstOf(p, "lastName", "familyName", "last_name");
         if (!givenName || !NAME_PATTERN.test(givenName) || givenName.length > 100) {
@@ -175,37 +164,29 @@ export const validateAndAssignPassengers = (input: unknown, offer: any, now: Dat
         if (!TITLES.includes(title)) add(index, "title", `title must be one of: ${TITLES.join(", ")}`);
 
         const genderRaw = firstOf(p, "gender").toLowerCase();
-        const gender = genderRaw === "m" || genderRaw === "male" ? "m" : genderRaw === "f" || genderRaw ==="female" ? "f" : "";
+        const gender = genderRaw === "m" || genderRaw === "male" ? "m" : genderRaw === "f" || genderRaw === "female" ? "f" : "";
         if (!gender) add(index, "gender", "gender must be male or female (m or f)");
 
         const bornOn = firstOf(p, "dateOfBirth", "bornOn", "born_on");
         const born = parseYMD(bornOn);
+        let age: number | null = null;
         if (!born) {
             add(index, "dateOfBirth", "date of birth must be a real date in YYYY-MM-DD format");
         } else if (compareYMD(born, today) > 0) {
             add(index, "dateOfBirth", "date of birth can't be in the future");
-        } else if (kind === "infant" && ageOn(born, last) > INFANT_MAX_AGE_AT_LAST_FLIGHT) {
-            add(index, "dateOfBirth", "an infant must be under 2 on the date of the last flight");
-        } else if (
-            kind === "child" &&
-            (ageOn(born, first) < CHILD_MIN_AGE_AT_FIRST_FLIGHT || ageOn(born, last) > CHILD_MAX_AGE_AT_LAST_FLIGHT)
-        ) {
-            add(index, "dateOfBirth", "a child must be between 2 and 17 on the flight dates");
-        } else if (kind === "adult" && ageOn(born, first) < ADULT_MIN_AGE_AT_FIRST_FLIGHT) {
-            add(index, "dateOfBirth", "an adult must be at least 12 on the date of the first flight");
+        } else {
+            age = ageOn(born, finalDeparture);
         }
 
         const email = firstOf(p, "email").toLowerCase();
         const phoneRaw = firstOf(p, "phoneNumber", "phone_number", "phone");
         const phoneNumber = phoneRaw.replace(/[\s\-().]/g, "");
-        const contactRequired = kind === "adult";
-        if (email ? !EMAIL_PATTERN.test(email) || email.length > 254 : contactRequired) {
-            add(index, "email", "a valid email address is required");
+        if (email && (!EMAIL_PATTERN.test(email) || email.length > 254)) {
+            add(index, "email", "email address isn't valid");
         }
-        if (phoneRaw ? !PHONE_PATTERN.test(phoneNumber) : contactRequired) {
-            add(index, "phoneNumber", "a phone number in international format (e.g. +2348012345678) is required");
+        if (phoneRaw && !PHONE_PATTERN.test(phoneNumber)) {
+            add(index, "phoneNumber", "phone number must be in international format (e.g. +2348012345678)");
         }
-
         const documentInput = p?.identityDocument ?? {};
         const number = (firstOf(documentInput, "number", "uniqueIdentifier") || firstOf(p, "passportNumber")).toUpperCase();
         const country = (
@@ -230,93 +211,167 @@ export const validateAndAssignPassengers = (input: unknown, offer: any, now: Dat
             if (!expires) {
                 add(index, "identityDocument.expiresOn", "passport expiry must be a real date in YYYY-MM-DD format");
                 documentOk = false;
-            } else if (compareYMD(expires, last) < 0) {
-                add(index, "identityDocument.expiresOn", "passport expires before the last flight");
+            } else if (compareYMD(expires, tripEnd) < 0) {
+                add(index, "identityDocument.expiresOn", "passport expires before the end of the trip");
                 documentOk = false;
             }
             if (documentOk) {
-                identityDocument = {
-                    documentType: "passport",
-                    uniqueIdentifier: number,
-                    issuingCountryCode: country,
-                    expiresOn,
-                };
+                identityDocument = { documentType: "passport", uniqueIdentifier: number, issuingCountryCode: country, expiresOn };
             }
         }
 
         return {
-            passengerType: kind,
-            title,
             givenName,
             familyName,
-            bornOn,
+            title,
             gender: gender as "m" | "f",
+            bornOn,
+            age,
             email,
             phoneNumber,
             ...(identityDocument ? { identityDocument } : {}),
         };
     });
-
-    // Children and infants may share the lead adult's contact details.
-    const lead = drafts.find((d) => d.passengerType === "adult" && d.email && PHONE_PATTERN.test(d.phoneNumber));
-    drafts.forEach((draft, index) => {
-        if (draft.passengerType === "adult") return;
-        if (!draft.email && lead) draft.email = lead.email;
-        if (!draft.phoneNumber && lead) draft.phoneNumber = lead.phoneNumber;
-        if (!draft.email) add(index, "email", "a valid email address is required");
-        if (!draft.phoneNumber) add(index, "phoneNumber", "a phone number in international format is required");
-    });
-
-    const seenNames = new Map<string, number>();
-    drafts.forEach((draft, index) => {
-        if (!draft.givenName || !draft.familyName) return;
-        const key = `${draft.givenName} ${draft.familyName}`.toLowerCase().replace(/\s+/g, " ");
-        if (seenNames.has(key)) {
-            add(index, "firstName", "two passengers can't have the same first and last name");
+    
+    const seenPeople = new Map<string, number>();
+    parsed.forEach((p, index) => {
+        if (!p.givenName || !p.familyName || !p.bornOn) return;
+        const key = `${p.givenName} ${p.familyName} ${p.bornOn}`.toLowerCase().replace(/\s+/g, " ");
+        if (seenPeople.has(key)) {
+            add(index, "firstName", "this passenger appears twice (same name and date of birth)");
         } else {
-            seenNames.set(key, index);
+            seenPeople.set(key, index);
         }
-    });
-
-    // Offer slots are the only source of Duffel ids. A client-sent id is honoured
-    // only if it is a free slot of the right type; the rest are assigned in order.
-    const pools: Record<PassengerKind, string[]> = {
-        adult: [...slots.adult],
-        child: [...slots.child],
-        infant: [...slots.infant],
-    };
-    const assigned: (string | null)[] = new Array(input.length).fill(null);
-
-    input.forEach((p: any, index: number) => {
-        const sent = str(p?.id);
-        if (!sent) return;
-        const pool = pools[kinds[index]];
-        const position = pool.indexOf(sent);
-        if (position === -1) {
-            add(index, "id", `id isn't an available ${kinds[index]} passenger on this offer`);
-            return;
-        }
-        pool.splice(position, 1);
-        assigned[index] = sent;
-    });
-
-    input.forEach((_p: unknown, index: number) => {
-        if (assigned[index] === null) assigned[index] = pools[kinds[index]].shift() ?? null;
     });
 
     if (issues.length > 0) throw invalid();
 
-    const passengers: FlightPassenger[] = drafts.map((draft, index) => ({
-        duffelId: assigned[index] as string,
-        ...draft,
-        infantPassengerId: null,
-    }));
+    // Pass 2: match travellers to offer slots by age. A slot with an age needs exactly that age on the final
+    // flight date; a slot without one is a plain adult and needs someone aged 18 or over.
+    const fits = (slot: OfferSlot, age: number) => (slot.age !== null ? slot.age === age : age >= ADULT_MIN_AGE);
+    const free = [...slots];
+    const matched: (OfferSlot | null)[] = new Array(input.length).fill(null);
 
-    const adults = passengers.filter((p) => p.passengerType === "adult");
-    const infants = passengers.filter((p) => p.passengerType === "infant");
-    infants.forEach((infant, index) => {
-        adults[index].infantPassengerId = infant.duffelId;
+    input.forEach((p: any, index: number) => {
+        const sent = str(p?.id);
+        if (!sent) return;
+        const position = free.findIndex((slot) => slot.id === sent);
+        if (position === -1) {
+            add(index, "id", "id isn't an available passenger on this offer");
+        } else if (!fits(free[position], parsed[index].age as number)) {
+            add(index, "id", "id belongs to a passenger of a different age on this offer");
+        } else {
+            matched[index] = free[position];
+            free.splice(position, 1);
+        }
+    });
+    if (issues.length > 0) throw invalid();
+
+    const take = (predicate: (slot: OfferSlot) => boolean): OfferSlot | null => {
+        const position = free.findIndex(predicate);
+        return position === -1 ? null : free.splice(position, 1)[0];
+    };
+    input.forEach((_p: unknown, index: number) => {
+        if (matched[index]) return;
+        const age = parsed[index].age as number;
+        matched[index] = take((slot) => slot.age === age) ?? take((slot) => slot.age === null && age >= ADULT_MIN_AGE);
     });
 
-    return passengers;
+    if (matched.some((slot) => slot === null)) {
+        throw new BookingError(
+            400,
+            "PASSENGER_AGE_MISMATCH",
+            "The passengers' ages on the final flight date don't match the ages this offer was priced for.",
+            { expected: slots.map(describeSlot), received: parsed.map((p) => p.age), finalFlightDate: finalDeparture }
+        );
+    }
+
+    const kinds = matched.map((slot) => (slot as OfferSlot).kind);
+    const ids = matched.map((slot) => (slot as OfferSlot).id);
+    const grownUp = parsed.map((p) => (p.age as number) >= ADULT_MIN_AGE);
+
+    // Nobody on the booking is 18 or over: everyone is travelling on their own, which is only for 12 to 17.
+    if (!grownUp.some(Boolean)) {
+        parsed.forEach((p, index) => {
+            if (kinds[index] === "infant" || (p.age as number) < LONE_TRAVELLER_MIN_AGE) {
+                add(
+                    index,
+                    "dateOfBirth",
+                    `without an adult on the booking, every passenger must be aged ${LONE_TRAVELLER_MIN_AGE} to 17 on the final flight date`
+                );
+            }
+        });
+        if (issues.length > 0) throw invalid();
+    }
+
+    // Pass 3: who travels with whom, by Duffel passenger id (never by position in the list). A minor
+    // names its adult with `accompanyingAdultId`, and that adult must send the same id as its own `id`, so there
+    // is never any guessing which adult is meant. "Adult" here means aged 18 or over, whatever the airline's label.
+    // Nobody has to name one: a young person travelling alone has no accompanying adult.
+    const links: (string | null)[] = new Array(input.length).fill(null);
+    const infantOf = new Map<string, number>();
+
+    input.forEach((p: any, index: number) => {
+        const named = str(p?.accompanyingAdultId);
+        if (!named) return;
+        if (grownUp[index]) {
+            add(index, "accompanyingAdultId", "only children, teenagers and infants have an accompanying adult");
+            return;
+        }
+        const isThatAdult = (_kind: PassengerKind, j: number) => grownUp[j] && ids[j] === named && str(input[j]?.id) === named;
+        if (!kinds.some(isThatAdult)) {
+            add(
+                index,
+                "accompanyingAdultId",
+                "must be the id of an adult on this booking, and that adult must send the same id as their own id"
+            );
+            return;
+        }
+        if (kinds[index] === "infant") {
+            if (infantOf.has(named)) {
+                add(index, "accompanyingAdultId", "that adult already has an infant");
+                return;
+            }
+            infantOf.set(named, index);
+        }
+        links[index] = named;
+    });
+
+    // An infant that names no adult goes to the first adult (in the order sent) who has no infant yet.
+    kinds.forEach((kind, index) => {
+        if (kind !== "infant" || str(input[index]?.accompanyingAdultId)) return;
+        const free = kinds.findIndex((_k, j) => grownUp[j] && !infantOf.has(ids[j]));
+        if (free === -1) {
+            add(index, "accompanyingAdultId", "no adult is available to travel with this infant");
+            return;
+        }
+        infantOf.set(ids[free], index);
+        links[index] = ids[free];
+    });
+
+    // Adults need their own contact details; anyone under 18 may share the lead adult's. With no adult on the booking,
+    // a young traveller must give someone else's contact (a parent or guardian), because Duffel needs both.
+    const lead = parsed.find((p, index) => grownUp[index] && p.email && p.phoneNumber);
+    parsed.forEach((p, index) => {
+        if (!p.email && !grownUp[index] && lead) p.email = lead.email;
+        if (!p.phoneNumber && !grownUp[index] && lead) p.phoneNumber = lead.phoneNumber;
+        const who = !lead && !grownUp[index] ? " (a parent or guardian's, for a passenger travelling without an adult)" : "";
+        if (!p.email) add(index, "email", `a valid email address is required${who}`);
+        if (!p.phoneNumber) add(index, "phoneNumber", `a phone number in international format is required${who}`);
+    });
+    if (issues.length > 0) throw invalid();
+
+    return parsed.map((p, index): FlightPassenger => ({
+        duffelId: ids[index],
+        passengerType: kinds[index],
+        title: p.title,
+        givenName: p.givenName,
+        familyName: p.familyName,
+        bornOn: p.bornOn,
+        gender: p.gender,
+        email: p.email,
+        phoneNumber: p.phoneNumber,
+        ...(p.identityDocument ? { identityDocument: p.identityDocument } : {}),
+        accompanyingAdultId: links[index],
+    }));
 };

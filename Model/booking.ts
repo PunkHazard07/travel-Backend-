@@ -1,6 +1,5 @@
 import mongoose, { Schema, type Document, type Types } from "mongoose";
 import { randomBytes } from "crypto";
-import { Identity } from "@duffel/api/Identity/Identity";
 
 export const BOOKING_TYPES = ["flight", "hotel"] as const;
 export const BOOKING_STATUSES = ["pending", "confirmed", "cancelled", "failed"] as const;
@@ -55,7 +54,7 @@ export interface FlightPassenger {
     email: string;
     phoneNumber: string;
     identityDocument?: IdentityDocument;
-    infantPassengerId?: string | null;
+    accompanyingAdultId?: string | null;
 }
 
 export interface FlightData {
@@ -129,9 +128,9 @@ const flightPassengerSchema = new Schema(
             documentType: { type: String, enum: ["passport"] },
             uniqueIdentifier: String,
             issuingCountryCode: String,
-            expiresOn: String,
+            expiresOn: String
         },
-        infantPassengerId: { type: String, default: null },
+        accompanyingAdultId: { type: String, default: null },
     },
     { _id: false }
 );

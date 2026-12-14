@@ -33,16 +33,37 @@ describe("classifyDuffelOrder", () => {
   });
 
   it("does not look at a top-level status field", () => {
-    expect(classifyDuffelOrder(order({ status: "confirmed", documents: [] })).outcome).toBe("unknown");
-    expect(classifyDuffelOrder(order({ status: "failed" })).outcome).toBe("confirmed");
+    expect(classifyDuffelOrder(order({ status: "pending" })).outcome).toBe("confirmed");
+    expect(classifyDuffelOrder(order({ status: "confirmed", payment_status: undefined })).outcome).toBe("unknown");
   });
 
-  it("is unknown, with the order id kept, when paid but not ticketed yet", () => {
+  it("confirms a paid order with a booking reference even before e-tickets appear", () => {
     for (const documents of [[], undefined]) {
       const outcome: any = classifyDuffelOrder(order({ documents }));
 
+      expect(outcome.outcome).toBe("confirmed");
+      expect(outcome.providerBookingId).toBe("ord_1");
+      expect(outcome.providerData.document_count).toBe(0);
+    }
+  });
+
+  it("can be told to wait for e-tickets, staying unknown with the order id kept", () => {
+    for (const documents of [[], undefined]) {
+      const outcome: any = classifyDuffelOrder(order({ documents }), { requireTickets: true });
+
       expect(outcome.outcome).toBe("unknown");
       expect(outcome.reason).toBe("order_paid_but_no_documents_yet");
+      expect(outcome.providerBookingId).toBe("ord_1");
+    }
+    expect(classifyDuffelOrder(order(), { requireTickets: true }).outcome).toBe("confirmed");
+  });
+
+  it("is unknown, with the order id kept, when paid but the airline gave no booking reference", () => {
+    for (const booking_reference of ["", undefined, null]) {
+      const outcome: any = classifyDuffelOrder(order({ booking_reference }));
+
+      expect(outcome.outcome).toBe("unknown");
+      expect(outcome.reason).toBe("order_paid_but_no_booking_reference");
       expect(outcome.providerBookingId).toBe("ord_1");
     }
   });
@@ -112,10 +133,11 @@ describe("mapOrderToLookup", () => {
     expect(found.providerData.recoveredVia).toBe("lookup");
   });
 
-  it("reports an order without tickets yet as pending", () => {
-    const found: any = mapOrderToLookup(order({ documents: [] }));
+  it("reports an order that is still awaiting payment as pending", () => {
+    const found: any = mapOrderToLookup(order({ payment_status: { awaiting_payment: true, paid_at: null } }));
 
     expect(found.providerStatus).toBe("pending");
+    expect(found.providerBookingId).toBe("ord_1");
   });
 
   it("reports a cancelled order as cancelled", () => {
