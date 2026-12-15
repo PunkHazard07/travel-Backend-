@@ -1,6 +1,8 @@
 import DuffelService from "../Config/duffel.js";
 import { mapDuffelFlightOffer} from "../utils/mapper.js";
 import { parseSearchPassengers, SearchPassengerError } from "../utils/flightSearchPassengers.js";
+import { parseCabinClass, CabinClassError } from "../utils/flightCabin.js";
+import { annotateSeatAvailability } from "../utils/seatMap.js";
 
 const duffelService = new DuffelService();
 
@@ -64,11 +66,11 @@ export const searchFlights = async (req, res) => {
     }
 
     // Counts and ages must be real: every child and infant needs an actual age (on the final flight date).
-    let passengerSearch;
+    let cabinClass;
     try {
-      passengerSearch = parseSearchPassengers({ adults, children, infants, childrenAges, infantAges });
+      cabinClass = parseCabinClass(travelClass);
     } catch (error) {
-      if (error instanceof SearchPassengerError) {
+      if (error instanceof CabinClassError) {
         return res.status(400).json({
           success: false,
           error: { message: error.message, code: "VALIDATION_ERROR" },
@@ -83,7 +85,7 @@ export const searchFlights = async (req, res) => {
       departureDate,
       returnDate,
       ...passengerSearch,
-      travelClass,
+      travelClass: cabinClass,
       max: max ? parseInt(max, 10) : 50,
       nonStop: nonStop === "true" || nonStop === true,
     };
@@ -91,7 +93,7 @@ export const searchFlights = async (req, res) => {
     //call service 
     const result = await duffelService.searchFlightOffers(searchParams);
 
-      if (!result.success) {
+    if (!result.success) {
       return res.status(result.error.status || 500).json(result);
     }
 
@@ -204,7 +206,7 @@ export const getAirlineByCode = async (req, res) => {
 
     const { iataCode } = req.params;
 
-        if (!iataCode) {
+    if (!iataCode) {
       return res.status(400).json({
         success: false,
         error: { message: "Missing required parameter: iataCode", code: "VALIDATION_ERROR" },
@@ -246,7 +248,7 @@ export const getSeatMap = async (req, res) => {
 
     console.log("[getSeatMap Controller] Received offerId:", offerId)
 
-        if (!offerId || offerId === "undefined") {
+    if (!offerId || offerId === "undefined") {
       return res.status(400).json({
         success: false,
         error: { message: "Missing required parameter: offerId", code: "VALIDATION_ERROR" },
@@ -266,7 +268,7 @@ export const getSeatMap = async (req, res) => {
       return res.status(result.error.status || 500).json(result);
     }
 
-    return res.status(200).json(result);
+    return res.status(200).json({ ...result, data: annotateSeatAvailability(result.data) });
   } catch (error) {
     console.error("getSeatMap error:", error);
     return res.status(500).json({

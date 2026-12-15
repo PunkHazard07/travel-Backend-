@@ -67,7 +67,6 @@ export interface FlightData {
         total?: number;
         base?: number;
     };
-    numberOfBookableSeats?: number;
     selectedServices: SelectedService[];
     passengers?: FlightPassenger[];
 }
@@ -181,7 +180,6 @@ const bookingSchema = new Schema<BookingDocument>(
                 total: Number,
                 base: Number,
             },
-            numberOfBookableSeats: Number,
             selectedServices: [
                 {
                     id: String,

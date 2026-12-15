@@ -17,6 +17,7 @@ interface DuffelBaggage {
 }
 
 interface DuffelPassengerSegment {
+  cabin_class?: string | null;
   cabin_class_marketing_name?: string | null;
   baggages?: DuffelBaggage[];
 }
@@ -48,7 +49,6 @@ export interface DuffelFlightOffer {
   base_amount?: string;
   tax_amount?: string;
   available_services?: unknown[];
-  passenger_count?: number;
   passengers?: unknown[];
   expires_at?: string | null;
 }
@@ -68,6 +68,7 @@ interface MappedSegment {
   number: string | null;
   duration: string | null;
   cabin: string | null;
+  cabinMarketingName: string | null;
   baggageAllowance: DuffelBaggage[];
 }
 
@@ -91,7 +92,6 @@ export interface MappedFlightOffer {
     base: number;
     taxes: number;
   };
-  numberOfBookableSeats: number | undefined;
   passengers: unknown[];
   expiresAt: string | null;
   sliceCount: number;
@@ -138,7 +138,8 @@ export const mapDuffelFlightOffer = (offer: DuffelFlightOffer): MappedFlightOffe
       operatingCarrierCode: seg.operating_carrier?.iata_code ?? null,
       number: seg.marketing_carrier_flight_number ?? null,
       duration: seg.duration ?? null,
-      cabin: seg.passengers?.[0]?.cabin_class_marketing_name ?? null,
+      cabin: seg.passengers?.[0]?.cabin_class ?? null,
+      cabinMarketingName: seg.passengers?.[0]?.cabin_class_marketing_name ?? null,
       baggageAllowance: seg.passengers?.[0]?.baggages ?? [],
     })),
   }));
@@ -158,9 +159,6 @@ export const mapDuffelFlightOffer = (offer: DuffelFlightOffer): MappedFlightOffe
       base: safeParseFloat(offer.base_amount ?? offer.total_amount),
       taxes: safeParseFloat(offer.tax_amount ?? 0),
     },
-    numberOfBookableSeats: offer.available_services
-      ? undefined
-      : offer.passenger_count,
     passengers: offer.passengers ?? [],
     expiresAt: offer.expires_at ?? null,
     sliceCount: (offer.slices ?? []).length,
