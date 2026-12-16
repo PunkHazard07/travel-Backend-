@@ -1,6 +1,6 @@
-import type { FlightPassenger, IdentityDocument, PassengerKind } from "../Model/booking.js";
+import type { FlightPassenger, IdentityDocument, Guardian, PassengerKind, AgeCategory } from "../Model/booking.js";
 import { BookingError } from "./bookingError.js";
-import { LONE_TRAVELLER_MIN_AGE, MAX_PASSENGERS } from "./flightSearchPassengers.js";
+import { INFANT_MAX_AGE, LONE_TRAVELLER_MIN_AGE, MAX_PASSENGERS, UNACCOMPANIED_FARE_TYPE, } from "./flightSearchPassengers.js";
 
 export interface PassengerIssue {
     index: number;
@@ -27,6 +27,7 @@ interface OfferSlot {
     id: string;
     kind: PassengerKind;
     age: number | null;
+    fareType: string | null;
 }
 
 interface Parsed {
@@ -39,7 +40,11 @@ interface Parsed {
     email: string;
     phoneNumber: string;
     identityDocument?: IdentityDocument;
+    guardian?: Guardian;
 }
+
+export const ageCategoryOf = (age: number): AgeCategory =>
+    age <= INFANT_MAX_AGE ? "infant" : age < LONE_TRAVELLER_MIN_AGE ? "child" : age < ADULT_MIN_AGE ? "teenager" : "adult";
 
 const parseYMD = (value: string): YMD | null => {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -90,7 +95,8 @@ const slotsFromOffer = (offer: any): OfferSlot[] => {
         if (!kind || typeof slot?.id !== "string" || !slot.id) {
             throw new BookingError(502, "PROVIDER_BAD_RESPONSE", "The flight offer has unusable passenger data.");
         }
-        return { id: slot.id, kind, age };
+        const fareType = typeof slot?.fare_type === "string" && slot.fare_type ? (slot.fare_type as string) : null;
+        return { id: slot.id, kind, age, fareType };
     });
 };
 
@@ -220,6 +226,45 @@ export const validateAndAssignPassengers = (input: unknown, offer: any, now: Dat
             }
         }
 
+        // (pass 3 decides whether it is required or not allowed).
+        let guardian: Guardian | undefined;
+        const guardianInput = p?.guardian;
+        if (guardianInput !== undefined && guardianInput !== null) {
+            if (typeof guardianInput !== "object" || Array.isArray(guardianInput)) {
+                add(index, "guardian", "guardian must be an object with firstName, lastName, email and phoneNumber");
+            } else {
+                const guardianGiven = firstOf(guardianInput, "firstName", "givenName", "first_name");
+                const guardianFamily = firstOf(guardianInput, "lastName", "familyName", "last_name");
+                const guardianEmail = firstOf(guardianInput, "email").toLowerCase();
+                const guardianPhone = firstOf(guardianInput, "phoneNumber", "phone_number", "phone").replace(/[\s\-().]/g, "");
+                let guardianOk = true;
+                if (!guardianGiven || !NAME_PATTERN.test(guardianGiven) || guardianGiven.length > 100) {
+                    add(index, "guardian.firstName", "guardian first name is required and may only contain letters, spaces, apostrophes and hyphens");
+                    guardianOk = false;
+                }
+                if (!guardianFamily || !NAME_PATTERN.test(guardianFamily) || guardianFamily.length > 100) {
+                    add(index, "guardian.lastName", "guardian last name is required and may only contain letters, spaces, apostrophes and hyphens");
+                    guardianOk = false;
+                }
+                if (!guardianEmail || !EMAIL_PATTERN.test(guardianEmail) || guardianEmail.length > 254) {
+                    add(index, "guardian.email", "guardian email address is required and must be valid");
+                    guardianOk = false;
+                }
+                if (!PHONE_PATTERN.test(guardianPhone)) {
+                    add(index, "guardian.phoneNumber", "guardian phone number is required, in international format (e.g. +2348012345678)");
+                    guardianOk = false;
+                }
+                if (guardianOk) {
+                    guardian = {
+                        givenName: guardianGiven,
+                        familyName: guardianFamily,
+                        email: guardianEmail,
+                        phoneNumber: guardianPhone,
+                    };
+                }
+            }
+        }
+
         return {
             givenName,
             familyName,
@@ -230,6 +275,7 @@ export const validateAndAssignPassengers = (input: unknown, offer: any, now: Dat
             email,
             phoneNumber,
             ...(identityDocument ? { identityDocument } : {}),
+            ...(guardian ? { guardian } : {}),
         };
     });
     
@@ -303,6 +349,26 @@ export const validateAndAssignPassengers = (input: unknown, offer: any, now: Dat
         });
         if (issues.length > 0) throw invalid();
     }
+    
+     // The offer must have been priced the same way our search prices it: with no adult on the booking, the
+    // search marks every traveller `unaccompanied_child` (toDuffelSearchPassengers); with an adult it never does.
+    // Only a fare type Duffel actually reports on the offer can contradict that. A slot with no fare type is
+    // accepted, because nothing on it says it was priced differently.
+    const travellingWithoutAdult = !grownUp.some(Boolean);
+    const slotFares = matched.map((slot) => (slot as OfferSlot).fareType);
+    const fareMismatch = travellingWithoutAdult
+        ? slotFares.some((fare) => fare !== null && fare !== UNACCOMPANIED_FARE_TYPE)
+        : slotFares.some((fare) => fare === UNACCOMPANIED_FARE_TYPE);
+    if (fareMismatch) {
+        throw new BookingError(
+            400,
+            "LONE_TRAVELLER_FARE_MISMATCH",
+            travellingWithoutAdult
+                ? `Everyone on this booking is travelling without an adult, but the offer wasn't priced as ${UNACCOMPANIED_FARE_TYPE}. Search again with the same passengers.`
+                : `This offer was priced as ${UNACCOMPANIED_FARE_TYPE}, but an adult is on the booking. Search again with the same passengers.`,
+            { fareTypes: slotFares }
+        );
+    }
 
     // Pass 3: who travels with whom, by Duffel passenger id (never by position in the list). A minor
     // names its adult with `accompanyingAdultId`, and that adult must send the same id as its own `id`, so there
@@ -337,33 +403,73 @@ export const validateAndAssignPassengers = (input: unknown, offer: any, now: Dat
         links[index] = named;
     });
 
-    // An infant that names no adult goes to the first adult (in the order sent) who has no infant yet.
-    kinds.forEach((kind, index) => {
-        if (kind !== "infant" || str(input[index]?.accompanyingAdultId)) return;
-        const free = kinds.findIndex((_k, j) => grownUp[j] && !infantOf.has(ids[j]));
-        if (free === -1) {
+     // An infant that names no adult. With more than one adult on the booking nothing says which one carries
+    // the infant, so the client has to say (no guessing). With exactly one adult there is only one possible
+    // adult, so that is the link.
+    const adultIndexes = grownUp.map((isAdult, j) => (isAdult ? j : -1)).filter((j) => j !== -1);
+        kinds.forEach((kind, index) => {
+            if (kind !== "infant" || str(input[index]?.accompanyingAdultId)) return;
+                if (adultIndexes.length > 1) {
+                    add(
+                    index,
+                    "accompanyingAdultId",
+                    "required when more than one adult is travelling: send the id of the adult who carries this infant (that adult must also send it as their own id)"
+                );
+            return;
+        }
+    const only = adultIndexes[0];
+        if (only === undefined || infantOf.has(ids[only])) {
             add(index, "accompanyingAdultId", "no adult is available to travel with this infant");
             return;
         }
-        infantOf.set(ids[free], index);
-        links[index] = ids[free];
+        infantOf.set(ids[only], index);
+        links[index] = ids[only];
     });
 
     // Adults need their own contact details; anyone under 18 may share the lead adult's. With no adult on the booking,
     // a young traveller must give someone else's contact (a parent or guardian), because Duffel needs both.
     const lead = parsed.find((p, index) => grownUp[index] && p.email && p.phoneNumber);
     parsed.forEach((p, index) => {
-        if (!p.email && !grownUp[index] && lead) p.email = lead.email;
-        if (!p.phoneNumber && !grownUp[index] && lead) p.phoneNumber = lead.phoneNumber;
-        const who = !lead && !grownUp[index] ? " (a parent or guardian's, for a passenger travelling without an adult)" : "";
-        if (!p.email) add(index, "email", `a valid email address is required${who}`);
-        if (!p.phoneNumber) add(index, "phoneNumber", `a phone number in international format is required${who}`);
+        if (grownUp[index]) {
+            if (!p.email) add(index, "email", "a valid email address is required");
+            if (!p.phoneNumber) add(index, "phoneNumber", "a phone number in international format is required");
+            if (p.guardian) {
+                add(index, "guardian", "guardian details are only for a passenger travelling without an adult on the booking");
+            }
+            return;
+        }
+
+        if (!travellingWithoutAdult) {
+            if (p.guardian) {
+                add(index, "guardian", "guardian details are only for a passenger travelling without an adult on the booking");
+            }
+            if (!p.email && lead) p.email = lead.email;
+            if (!p.phoneNumber && lead) p.phoneNumber = lead.phoneNumber;
+            if (!p.email) add(index, "email", "a valid email address is required");
+            if (!p.phoneNumber) add(index, "phoneNumber", "a phone number in international format is required");
+            return;
+        }
+
+        if (!p.guardian) {
+            // A guardian that was sent but invalid has already been reported in pass 1.
+            if (!input[index]?.guardian) {
+                add(
+                    index,
+                    "guardian",
+                    "a parent or guardian's first name, last name, email and phone number are required for a passenger travelling without an adult"
+                );
+            }
+            return;
+        }
+        if (!p.email) p.email = p.guardian.email;
+        if (!p.phoneNumber) p.phoneNumber = p.guardian.phoneNumber;
     });
     if (issues.length > 0) throw invalid();
 
     return parsed.map((p, index): FlightPassenger => ({
         duffelId: ids[index],
         passengerType: kinds[index],
+        ageCategory: ageCategoryOf(p.age as number),
         title: p.title,
         givenName: p.givenName,
         familyName: p.familyName,
@@ -373,5 +479,6 @@ export const validateAndAssignPassengers = (input: unknown, offer: any, now: Dat
         phoneNumber: p.phoneNumber,
         ...(p.identityDocument ? { identityDocument: p.identityDocument } : {}),
         accompanyingAdultId: links[index],
+        ...(p.guardian ? { guardian: p.guardian } : {}),
     }));
 };

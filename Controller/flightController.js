@@ -66,6 +66,20 @@ export const searchFlights = async (req, res) => {
     }
 
     // Counts and ages must be real: every child and infant needs an actual age (on the final flight date).
+    let passengerSearch;
+    try {
+      passengerSearch = parseSearchPassengers({ adults, children, infants, childrenAges, infantAges });
+    } catch (error) {
+      if (error instanceof SearchPassengerError) {
+        return res.status(400).json({
+          success: false,
+          error: { message: error.message, code: "VALIDATION_ERROR" },
+        });
+      }
+      throw error;
+    }
+
+    // travelClass must be a real Duffel cabin class; unknown values are rejected, not turned into economy.
     let cabinClass;
     try {
       cabinClass = parseCabinClass(travelClass);

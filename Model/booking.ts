@@ -36,6 +36,17 @@ export interface SelectedService {
 export const PASSENGER_KINDS = ["adult", "child", "infant"] as const;
 export type PassengerKind = (typeof PASSENGER_KINDS)[number];
 
+export const AGE_CATEGORIES = ["infant", "child", "teenager", "adult"] as const;
+export type AgeCategory = (typeof AGE_CATEGORIES)[number];
+
+// Contact for the parent or guardian of a young person travelling with no adult on the booking.
+export interface Guardian {
+    givenName: string;
+    familyName: string;
+    email: string;
+    phoneNumber: string;
+}
+
 export interface IdentityDocument {
     documentType: "passport";
     uniqueIdentifier: string;
@@ -46,6 +57,7 @@ export interface IdentityDocument {
 export interface FlightPassenger {
     duffelId: string;
     passengerType: PassengerKind;
+    ageCategory?: AgeCategory;
     title: string;
     givenName: string;
     familyName: string;
@@ -55,6 +67,7 @@ export interface FlightPassenger {
     phoneNumber: string;
     identityDocument?: IdentityDocument;
     accompanyingAdultId?: string | null;
+    guardian?: Guardian;
 }
 
 export interface FlightData {
@@ -116,6 +129,7 @@ const flightPassengerSchema = new Schema(
     {
         duffelId: { type: String, required: true },
         passengerType: { type: String, enum: PASSENGER_KINDS, required: true },
+        ageCategory: { type: String, enum: AGE_CATEGORIES },
         title: { type: String, required: true },
         givenName: { type: String, required: true },
         familyName: { type: String, required: true },
@@ -130,6 +144,12 @@ const flightPassengerSchema = new Schema(
             expiresOn: String
         },
         accompanyingAdultId: { type: String, default: null },
+        guardian: {
+            givenName: String,
+            familyName: String,
+            email: String,
+            phoneNumber: String,
+        },
     },
     { _id: false }
 );

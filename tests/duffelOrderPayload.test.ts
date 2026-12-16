@@ -158,6 +158,23 @@ describe("buildDuffelOrderPayload", () => {
     expect(code([adultOne, baby(), baby({ duffelId: "pas_i2", givenName: "Sam" })])).toBe("invalid_infant_association");
   });
 
+  it("won't let a teenager the airline labels adult carry an infant, but accepts a real adult", () => {
+    const baby = passenger({ duffelId: "pas_i1", passengerType: "infant", givenName: "Morgan", accompanyingAdultId: "pas_t1" });
+    const teenLabelledAdult = passenger({ duffelId: "pas_t1", givenName: "Tunde", ageCategory: "teenager" });
+    const realAdult = passenger({ duffelId: "pas_t1", givenName: "Tunde", ageCategory: "adult" });
+    const legacyAdult = passenger({ duffelId: "pas_t1", givenName: "Tunde" });
+
+    expect(catchError(() => buildDuffelOrderPayload(booking({}, { passengers: [teenLabelledAdult, baby] }))).code).toBe(
+      "invalid_infant_association"
+    );
+    expect(buildDuffelOrderPayload(booking({}, { passengers: [realAdult, baby] })).passengers[0].infant_passenger_id).toBe(
+      "pas_i1"
+    );
+    expect(buildDuffelOrderPayload(booking({}, { passengers: [legacyAdult, baby] })).passengers[0].infant_passenger_id).toBe(
+      "pas_i1"
+    );
+  });
+
   it("builds an order for a young person travelling alone, with no infant link and their parent's contact", () => {
     const payload = buildDuffelOrderPayload(
       booking(

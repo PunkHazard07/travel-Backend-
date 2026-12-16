@@ -1,4 +1,4 @@
-import { validateAndAssignPassengers } from "../utils/flightPassengers.js";
+import { ageCategoryOf, validateAndAssignPassengers } from "../utils/flightPassengers.js";
 import { BookingError } from "../utils/bookingError.js";
 
 const NOW = new Date("2026-12-07T00:00:00Z");
@@ -243,13 +243,26 @@ describe("validateAndAssignPassengers", () => {
       expect(result[2]).toMatchObject({ duffelId: "pas_a2", accompanyingAdultId: null });
     });
 
-    it("pairs an infant with the first free adult when no adult is named", () => {
-      const result = validateAndAssignPassengers([adult(), second(), infant()], pairOffer(), NOW);
+    it("requires the infant to name its adult when more than one adult is travelling", () => {
+      const error = catchError(() => validateAndAssignPassengers([adult(), second(), infant()], pairOffer(), NOW));
 
-      expect(result[2].accompanyingAdultId).toBe("pas_a1");
+      expect(error.code).toBe("INVALID_PASSENGERS");
+      expect(issuesOf(error)).toEqual([expect.objectContaining({ index: 2, field: "accompanyingAdultId" })]);
+      expect(issuesOf(error)[0].message).toMatch(/more than one adult/);
     });
 
-    it("gives each of two infants a different adult, naming one and pairing the other", () => {
+    it("still links the infant to the only adult when there is exactly one", () => {
+      const result = validateAndAssignPassengers([adult(), infant()], offer({
+        passengers: [
+          { id: "pas_a1", type: "adult", age: null },
+          { id: "pas_i1", type: "infant_without_seat", age: 0 },
+        ],
+      }), NOW);
+
+      expect(result[1].accompanyingAdultId).toBe("pas_a1");
+    });
+
+    it("gives each of two infants a different adult when both name theirs", () => {
       const twoInfants = pairOffer([
         { id: "pas_i1", type: "infant_without_seat", age: 0 },
         { id: "pas_i2", type: "infant_without_seat", age: 1 },
@@ -260,7 +273,7 @@ describe("validateAndAssignPassengers", () => {
           adult({ id: "pas_a1" }),
           second({ id: "pas_a2" }),
           infant({ accompanyingAdultId: "pas_a2" }),
-          infant({ firstName: "Sam", dateOfBirth: "2025-09-01" }),
+          infant({ firstName: "Sam", dateOfBirth: "2025-09-01", accompanyingAdultId: "pas_a1" }),
         ],
         twoInfants,
         NOW
@@ -268,6 +281,28 @@ describe("validateAndAssignPassengers", () => {
 
       expect(result[2].accompanyingAdultId).toBe("pas_a2");
       expect(result[3].accompanyingAdultId).toBe("pas_a1");
+    });
+
+    it("rejects the second infant when it doesn't name an adult, even though the first did", () => {
+      const twoInfants = pairOffer([
+        { id: "pas_i1", type: "infant_without_seat", age: 0 },
+        { id: "pas_i2", type: "infant_without_seat", age: 1 },
+      ]);
+
+      const error = catchError(() =>
+        validateAndAssignPassengers(
+          [
+            adult({ id: "pas_a1" }),
+            second({ id: "pas_a2" }),
+            infant({ accompanyingAdultId: "pas_a2" }),
+            infant({ firstName: "Sam", dateOfBirth: "2025-09-01" }),
+          ],
+          twoInfants,
+          NOW
+        )
+      );
+
+      expect(issuesOf(error)).toEqual([expect.objectContaining({ index: 3, field: "accompanyingAdultId" })]);
     });
 
     it("rejects two infants that name the same adult", () => {
@@ -354,30 +389,100 @@ describe("validateAndAssignPassengers", () => {
   });
 
   describe("young people travelling without an adult", () => {
+    const guardian = (overrides: any = {}) => ({
+      firstName: "Funke",
+      lastName: "Bello",
+      email: "Parent@Example.com",
+      phoneNumber: "+234 801 234 5678",
+      ...overrides,
+    });
+
     const teen = (overrides: any = {}) => ({
       title: "mr",
       firstName: "Tunde",
       lastName: "Bello",
       dateOfBirth: "2011-06-01",
       gender: "male",
-      email: "parent@example.com",
-      phoneNumber: "+2348012345678",
+      guardian: guardian(),
       ...overrides,
     });
 
     const loneOffer = (slots: any[] = [{ id: "pas_t1", type: "adult", age: 15 }]) => offer({ passengers: slots });
 
-    it("accepts a 15 year old on their own, with a parent's contact details", () => {
+    it("accepts a 15 year old on their own, keeping the guardian separate and using their contact for Duffel", () => {
       const result = validateAndAssignPassengers([teen()], loneOffer(), NOW);
 
       expect(result).toHaveLength(1);
       expect(result[0]).toMatchObject({
         duffelId: "pas_t1",
         givenName: "Tunde",
+        passengerType: "adult",
+        ageCategory: "teenager",
         email: "parent@example.com",
         phoneNumber: "+2348012345678",
         accompanyingAdultId: null,
+        guardian: {
+          givenName: "Funke",
+          familyName: "Bello",
+          email: "parent@example.com",
+          phoneNumber: "+2348012345678",
+        },
       });
+    });
+
+    it("keeps the teenager's own contact details when given, apart from the guardian's", () => {
+      const result = validateAndAssignPassengers(
+        [teen({ email: "tunde@example.com", phoneNumber: "+2348099999999" })],
+        loneOffer(),
+        NOW
+      );
+
+      expect(result[0]).toMatchObject({
+        email: "tunde@example.com",
+        phoneNumber: "+2348099999999",
+        guardian: { email: "parent@example.com", phoneNumber: "+2348012345678" },
+      });
+    });
+
+    it("requires every part of the guardian's details and reports each missing one", () => {
+      const error = catchError(() =>
+        validateAndAssignPassengers([teen({ guardian: { firstName: "Funke" } })], loneOffer(), NOW)
+      );
+
+      expect(issuesOf(error).map((i) => i.field)).toEqual(["guardian.lastName", "guardian.email", "guardian.phoneNumber"]);
+    });
+
+    it("rejects an invalid guardian email and phone number", () => {
+      const error = catchError(() =>
+        validateAndAssignPassengers([teen({ guardian: guardian({ email: "nope", phoneNumber: "0801" }) })], loneOffer(), NOW)
+      );
+
+      expect(issuesOf(error).map((i) => i.field)).toEqual(["guardian.email", "guardian.phoneNumber"]);
+    });
+
+    it("rejects a guardian that isn't an object", () => {
+      const error = catchError(() => validateAndAssignPassengers([teen({ guardian: "Funke" })], loneOffer(), NOW));
+
+      expect(issuesOf(error)).toEqual([expect.objectContaining({ index: 0, field: "guardian" })]);
+    });
+
+    it("rejects guardian details when an adult is on the booking", () => {
+      const withAdult = offer({
+        passengers: [
+          { id: "pas_a1", type: "adult", age: null },
+          { id: "pas_t1", type: "adult", age: 15 },
+        ],
+      });
+
+      const error = catchError(() => validateAndAssignPassengers([adult(), teen()], withAdult, NOW));
+
+      expect(issuesOf(error)).toEqual([expect.objectContaining({ index: 1, field: "guardian" })]);
+    });
+
+    it("rejects guardian details sent for an adult", () => {
+      const error = catchError(() => validateAndAssignPassengers([adult({ guardian: guardian() }), second()], offer(), NOW));
+
+      expect(issuesOf(error)).toEqual([expect.objectContaining({ index: 0, field: "guardian" })]);
     });
 
     it("accepts the offer slot whether the airline typed it adult or left the type empty", () => {
@@ -386,10 +491,16 @@ describe("validateAndAssignPassengers", () => {
       expect(validateAndAssignPassengers([teen()], nullType, NOW)[0].duffelId).toBe("pas_t1");
     });
 
-    it("asks for a parent or guardian's contact details when none are given", () => {
-      const error = catchError(() => validateAndAssignPassengers([teen({ email: "", phoneNumber: "" })], loneOffer(), NOW));
+    it("requires a parent or guardian when travelling without an adult, even if the teenager has contact details", () => {
+      const error = catchError(() =>
+        validateAndAssignPassengers(
+          [teen({ guardian: undefined, email: "tunde@example.com", phoneNumber: "+2348099999999" })],
+          loneOffer(),
+          NOW
+        )
+      );
 
-      expect(issuesOf(error).map((i) => i.field)).toEqual(["email", "phoneNumber"]);
+      expect(issuesOf(error)).toEqual([expect.objectContaining({ index: 0, field: "guardian" })]);
       expect(issuesOf(error)[0].message).toMatch(/parent or guardian/);
     });
 
@@ -430,7 +541,7 @@ describe("validateAndAssignPassengers", () => {
         ],
       });
 
-      const result = validateAndAssignPassengers([adult(), teen({ email: "", phoneNumber: "" })], withAdult, NOW);
+      const result = validateAndAssignPassengers([adult(), teen({ guardian: undefined })], withAdult, NOW);
 
       expect(result[1]).toMatchObject({ duffelId: "pas_t1", email: "tony@example.com", phoneNumber: "+442080160508" });
     });
@@ -444,13 +555,13 @@ describe("validateAndAssignPassengers", () => {
       });
 
       const named = validateAndAssignPassengers(
-        [adult({ id: "pas_a1" }), teen({ accompanyingAdultId: "pas_a1" })],
+        [adult({ id: "pas_a1" }), teen({ guardian: undefined, accompanyingAdultId: "pas_a1" })],
         withAdult,
         NOW
       );
       const nameTeen = catchError(() =>
         validateAndAssignPassengers(
-          [adult({ id: "pas_a1", accompanyingAdultId: "pas_t1" }), teen({ id: "pas_t1" })],
+          [adult({ id: "pas_a1", accompanyingAdultId: "pas_t1" }), teen({ guardian: undefined, id: "pas_t1" })],
           withAdult,
           NOW
         )
@@ -593,6 +704,112 @@ describe("validateAndAssignPassengers", () => {
       );
 
       expect(issuesOf(error)).toEqual([expect.objectContaining({ index: 0, field: "identityDocument.expiresOn" })]);
+    });
+  });
+
+  describe("age category (ours) versus the airline's passenger type", () => {
+    it("works out the category from age: infant 0-1, child 2-11, teenager 12-17, adult 18+", () => {
+      expect(ageCategoryOf(0)).toBe("infant");
+      expect(ageCategoryOf(1)).toBe("infant");
+      expect(ageCategoryOf(2)).toBe("child");
+      expect(ageCategoryOf(11)).toBe("child");
+      expect(ageCategoryOf(12)).toBe("teenager");
+      expect(ageCategoryOf(17)).toBe("teenager");
+      expect(ageCategoryOf(18)).toBe("adult");
+      expect(ageCategoryOf(70)).toBe("adult");
+    });
+
+    it("records a teenager the airline typed adult as a teenager, and a plain adult as an adult", () => {
+      const teenOffer = offer({
+        passengers: [
+          { id: "pas_a1", type: "adult", age: null },
+          { id: "pas_a2", type: "adult", age: 16 },
+        ],
+      });
+
+      const result = validateAndAssignPassengers([second({ dateOfBirth: "2010-12-01" }), adult()], teenOffer, NOW);
+
+      expect(result.map((p) => [p.duffelId, p.passengerType, p.ageCategory])).toEqual([
+        ["pas_a2", "adult", "teenager"],
+        ["pas_a1", "adult", "adult"],
+      ]);
+    });
+
+    it("records the category for every passenger in a family booking", () => {
+      const result = validateAndAssignPassengers([adult(), child(), infant()], familyOffer(), NOW);
+
+      expect(result.map((p) => p.ageCategory)).toEqual(["adult", "child", "infant"]);
+    });
+
+    it("measures the category on the final flight date", () => {
+      // turns 12 on 2027-03-15: 11 (child) on 03-10, 12 (teenager) on the final slice 03-17
+      const twelveOffer = offer({
+        passengers: [
+          { id: "pas_a1", type: "adult", age: null },
+          { id: "pas_c1", type: "child", age: 12 },
+        ],
+      });
+
+      const result = validateAndAssignPassengers([adult(), child({ dateOfBirth: "2015-03-15" })], twelveOffer, NOW);
+
+      expect(result[1].ageCategory).toBe("teenager");
+    });
+  });
+
+  describe("fare type on the offer for people travelling without an adult", () => {
+    const teen = (overrides: any = {}) => ({
+      title: "mr",
+      firstName: "Tunde",
+      lastName: "Bello",
+      dateOfBirth: "2011-06-01",
+      gender: "male",
+      guardian: { firstName: "Funke", lastName: "Bello", email: "parent@example.com", phoneNumber: "+2348012345678" },
+      ...overrides,
+    });
+    const loneWith = (fareType: any) =>
+      offer({ passengers: [{ id: "pas_t1", type: "adult", age: 15, fare_type: fareType }] });
+
+    it("accepts an offer priced as unaccompanied_child", () => {
+      expect(validateAndAssignPassengers([teen()], loneWith("unaccompanied_child"), NOW)[0].duffelId).toBe("pas_t1");
+    });
+
+    it("accepts an offer with no fare type, because nothing on it says it was priced differently", () => {
+      expect(validateAndAssignPassengers([teen()], loneWith(null), NOW)[0].duffelId).toBe("pas_t1");
+      expect(validateAndAssignPassengers([teen()], loneWith(undefined), NOW)[0].duffelId).toBe("pas_t1");
+    });
+
+    it("rejects a lone-traveller booking on an offer priced with a different fare type", () => {
+      const error = catchError(() => validateAndAssignPassengers([teen()], loneWith("student"), NOW));
+
+      expect(error).toBeInstanceOf(BookingError);
+      expect(error.statusCode).toBe(400);
+      expect(error.code).toBe("LONE_TRAVELLER_FARE_MISMATCH");
+      expect(error.details).toEqual({ fareTypes: ["student"] });
+    });
+
+    it("rejects an adult booking on an offer priced as unaccompanied_child", () => {
+      const mixed = offer({
+        passengers: [
+          { id: "pas_a1", type: "adult", age: null },
+          { id: "pas_t1", type: "adult", age: 15, fare_type: "unaccompanied_child" },
+        ],
+      });
+
+      const error = catchError(() => validateAndAssignPassengers([adult(), teen({ guardian: undefined })], mixed, NOW));
+
+      expect(error.code).toBe("LONE_TRAVELLER_FARE_MISMATCH");
+      expect(error.details).toEqual({ fareTypes: [null, "unaccompanied_child"] });
+    });
+
+    it("doesn't care about other fare types when an adult is on the booking", () => {
+      const withStudent = offer({
+        passengers: [
+          { id: "pas_a1", type: "adult", age: null, fare_type: "student" },
+          { id: "pas_a2", type: "adult", age: null, fare_type: "student" },
+        ],
+      });
+
+      expect(validateAndAssignPassengers([adult(), second()], withStudent, NOW)).toHaveLength(2);
     });
   });
 

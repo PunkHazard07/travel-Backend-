@@ -51,7 +51,12 @@ const infantLinks = (passengers: any[]): Map<string, string> => {
     const links = new Map<string, string>();
     for (const infant of passengers.filter((p) => p?.passengerType === "infant")) {
         const adultId = infant.accompanyingAdultId;
-        const adult = passengers.find((p) => p?.passengerType === "adult" && p.duffelId === adultId);
+        const adult = passengers.find(
+            (p) =>
+                p?.passengerType === "adult" &&
+                p.duffelId === adultId &&
+                (p.ageCategory === undefined || p.ageCategory === null || p.ageCategory === "adult")
+        );
         if (typeof adultId !== "string" || !adultId || !adult) {
             throw new DuffelPayloadError("invalid_infant_association", `infant ${infant.duffelId} has no adult on this booking`);
         }
