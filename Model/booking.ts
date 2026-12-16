@@ -1,6 +1,5 @@
 import mongoose, { Schema, type Document, type Types } from "mongoose";
 import { randomBytes } from "crypto";
-import { Identity } from "@duffel/api/Identity/Identity";
 
 export const BOOKING_TYPES = ["flight", "hotel"] as const;
 export const BOOKING_STATUSES = ["pending", "confirmed", "cancelled", "failed"] as const;
@@ -37,6 +36,17 @@ export interface SelectedService {
 export const PASSENGER_KINDS = ["adult", "child", "infant"] as const;
 export type PassengerKind = (typeof PASSENGER_KINDS)[number];
 
+export const AGE_CATEGORIES = ["infant", "child", "teenager", "adult"] as const;
+export type AgeCategory = (typeof AGE_CATEGORIES)[number];
+
+// Contact for the parent or guardian of a young person travelling with no adult on the booking.
+export interface Guardian {
+    givenName: string;
+    familyName: string;
+    email: string;
+    phoneNumber: string;
+}
+
 export interface IdentityDocument {
     documentType: "passport";
     uniqueIdentifier: string;
@@ -47,6 +57,7 @@ export interface IdentityDocument {
 export interface FlightPassenger {
     duffelId: string;
     passengerType: PassengerKind;
+    ageCategory?: AgeCategory;
     title: string;
     givenName: string;
     familyName: string;
@@ -55,7 +66,8 @@ export interface FlightPassenger {
     email: string;
     phoneNumber: string;
     identityDocument?: IdentityDocument;
-    infantPassengerId?: string | null;
+    accompanyingAdultId?: string | null;
+    guardian?: Guardian;
 }
 
 export interface FlightData {
@@ -68,7 +80,6 @@ export interface FlightData {
         total?: number;
         base?: number;
     };
-    numberOfBookableSeats?: number;
     selectedServices: SelectedService[];
     passengers?: FlightPassenger[];
 }
@@ -118,6 +129,7 @@ const flightPassengerSchema = new Schema(
     {
         duffelId: { type: String, required: true },
         passengerType: { type: String, enum: PASSENGER_KINDS, required: true },
+        ageCategory: { type: String, enum: AGE_CATEGORIES },
         title: { type: String, required: true },
         givenName: { type: String, required: true },
         familyName: { type: String, required: true },
@@ -129,9 +141,15 @@ const flightPassengerSchema = new Schema(
             documentType: { type: String, enum: ["passport"] },
             uniqueIdentifier: String,
             issuingCountryCode: String,
-            expiresOn: String,
+            expiresOn: String
         },
-        infantPassengerId: { type: String, default: null },
+        accompanyingAdultId: { type: String, default: null },
+        guardian: {
+            givenName: String,
+            familyName: String,
+            email: String,
+            phoneNumber: String,
+        },
     },
     { _id: false }
 );
@@ -182,7 +200,6 @@ const bookingSchema = new Schema<BookingDocument>(
                 total: Number,
                 base: Number,
             },
-            numberOfBookableSeats: Number,
             selectedServices: [
                 {
                     id: String,

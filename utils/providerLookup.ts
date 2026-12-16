@@ -1,5 +1,6 @@
 import type { BookingDocument } from "../Model/booking.js";
 import { listBookingsByClientReference, LiteApiError } from "../Config/liteBooking.js";
+import { mapOrderToLookup } from "./duffelOrderOutcome.js";
 
 export type ProviderLookupResult = 
     | {
@@ -16,15 +17,25 @@ export type ProviderLookupResult =
         find(booking: BookingDocument): Promise< ProviderLookupResult>;
     }
 
-// TODO(duffel-payload): implement together with the Duffel payload fix. Put
-// booking.bookingReference in the order `metadata` when creating the order, then look the order
-// up by it (list recent orders for the passenger and match metadata.bookingReference, or keep the
-// order id from the order.created webhook). Return "not_found" ONLY when that search is complete.
+    // The booking reference is in the order's `metadata` to help find such an order by hand.
+    // TODO(duffel-lookup): search orders without an id only once that search can be made complete.
+const findFlightOrder = async (booking: BookingDocument): Promise<ProviderLookupResult> => {
+    if (!booking.providerBookingId) {
+        return { result: "unsupported", reason: "duffel_lookup_needs_order_id" };
+    }
 
-const findFlightOrder = async (_booking: BookingDocument): Promise<ProviderLookupResult> => ({
-    result: "unsupported",
-    reason: "duffel_lookup_not_implemented",
-});
+    try {
+        // Loaded on demand so importing this file never pulls in the Duffel SDK.
+        const { default: DuffelService } = await import("../Config/duffel.js");
+        const response = await new DuffelService().getOrder(booking.providerBookingId);
+        if (!response.success) {
+            return { result: "error", reason: `lookup_failed: ${response.error?.message ?? "unknown"}`.slice(0, 200) };
+        }
+        return mapOrderToLookup(response.data);
+    } catch (error: any) {
+        return { result: "error", reason: `lookup_failed: ${error?.message ?? error}`.slice(0, 200) };
+    }
+};
 
 
 export const findHotelBooking = async (booking: BookingDocument): Promise<ProviderLookupResult> => {

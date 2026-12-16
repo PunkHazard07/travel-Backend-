@@ -40,8 +40,6 @@ const flightOfferSchema = new mongoose.Schema({
     base: Number,
   },
   
-  numberOfBookableSeats: Number,
-  
   // Cache management
   cachedAt: {
     type: Date,

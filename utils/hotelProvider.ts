@@ -4,7 +4,7 @@ import { findHotelBooking } from "./providerLookup.js"
 import { BookingError } from "./bookingError.js";
 import { SETTLEMENT_CURRENCY, PrebookPriceError, computePrebookPrice, buildBookRequest, mapBookResponse, type PrebookPrice } from "./hotelBooking.js";
 
-export type ProviderOutcome = | { outcome: "confirmed"; providerBookingId: string; providerData?: Record<string, any> } | { outcome: "failed"; reason: string } | { outcome: "unknown"; reason: string };
+export type ProviderOutcome = | { outcome: "confirmed"; providerBookingId: string; providerData?: Record<string, any> } | { outcome: "failed"; reason: string } | { outcome: "unknown"; reason: string; providerBookingId?: string; providerData?: Record<string, any> };
 
 export const prebookMaxAgeMs = (): number => { const minutes = Number(process.env.PREBOOK_MAX_AGE_MINUTES);
     return (Number.isFinite(minutes) && minutes > 0 ? minutes : 10) * 60_000;

@@ -1,5 +1,7 @@
 import { Duffel } from "@duffel/api";
 import dotenv from "dotenv";
+import { parseSearchPassengers, toDuffelSearchPassengers } from "../utils/flightSearchPassengers.js";
+import { parseCabinClass } from "../utils/flightCabin.js";
 
 dotenv.config();
 
@@ -50,30 +52,9 @@ async searchFlightOffers(searchParams) {
         throw new Error("returnDate must be in YYYY-MM-DD format");
       }
 
-      const passengers = [];
-
-      //add adults
-      for (let i = 0; i < adults; i++) {
-      passengers.push({ type: "adult" });
-    }
-    
-     // Add children with ages
-    for (let i = 0; i < children; i++) {
-      const age = (childrenAges && childrenAges[i]) ? parseInt(childrenAges[i]) : 10;
-      passengers.push({ 
-        type: "child", 
-        age: age  // Age must be a number, not a string
-      });
-    }
-
-        // Add infants with ages
-    for (let i = 0; i < infants; i++) {
-      const age = (infantAges && infantAges[i]) ? parseInt(infantAges[i]) : 1;
-      passengers.push({ 
-        type: "infant", 
-        age: age  // Age must be a number
-      });
-    }
+      const passengers = toDuffelSearchPassengers(
+        parseSearchPassengers({ adults, children, infants, childrenAges, infantAges })
+      );
 
       //build slices (Duffel's term for legs / directions)
       const slices = [
@@ -93,22 +74,10 @@ async searchFlightOffers(searchParams) {
         });
       }
 
-      //Cabin class name
-        const cabinMap = {
-        ECONOMY: "economy",
-        PREMIUM_ECONOMY: "premium_economy",
-        PREMIUMECONOMY: "premium_economy",
-        BUSINESS: "business",
-        FIRST: "first",
-        economy: "economy",
-        business: "business",
-        first: "first",
-      };
-
       const offerRequest = await this.client.offerRequests.create({
         slices,
         passengers,
-        cabin_class: cabinMap[travelClass] || "economy"
+        cabin_class: parseCabinClass(travelClass)
       });
 
       const listParams = {
@@ -204,29 +173,21 @@ async getSeatMap(offerId) {
     try {
       if (!offerId) throw new Error("offerId is required");
 
-    const offer = await this.client.offers.get(offerId, {
-      return_available_services: true,
+    const response = await this.client.seatMaps.get({
+      offer_id: offerId
     });
 
-     // Check if there are any seat services available
-    const hasSeatServices = offer.data.available_services?.some(
-      service => service.type === "seat"
-    );
-
-      if (!hasSeatServices) {
+      // No seat maps returned = nothing to select from.
+    if (!Array.isArray(response.data) || response.data.length === 0) {
       return {
         success: false,
         error: {
-          message: "No seat services available for this offer",
+          message: "No seat map is available for this offer",
           code: "seat_map_unavailable",
           status: 422
         }
       };
     }
-
-    const response = await this.client.seatMaps.get({
-      offer_id: offerId
-    });
 
       return { success: true, data: response.data };
     } catch (error) {
@@ -237,6 +198,16 @@ async getSeatMap(offerId) {
   async createOrder(orderParams) {
     try {
       const response = await this.client.orders.create(orderParams);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this._handleError(error, "createOrder");
+    }
+  }
+
+  async getOrder(orderId) {
+    try {
+      if (!orderId) throw new Error("orderId is required");
+      const response = await this.client.orders.get(orderId);
       return { success: true, data: response.data };
     } catch (error) {
       return this._handleError(error, "createOrder");

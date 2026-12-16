@@ -166,7 +166,6 @@ export const bookingService = {
         validatingAirlineCodes: flightData.validatingAirlineCodes || [],
         itineraries: flightData.itineraries,
         price: flightData.price,
-        numberOfBookableSeats: flightData.numberOfBookableSeats,
         selectedServices: flightData.selectedServices || [],
         passengers: flightData.passengers || []
       },

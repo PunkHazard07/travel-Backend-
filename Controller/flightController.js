@@ -1,5 +1,8 @@
 import DuffelService from "../Config/duffel.js";
 import { mapDuffelFlightOffer} from "../utils/mapper.js";
+import { parseSearchPassengers, SearchPassengerError } from "../utils/flightSearchPassengers.js";
+import { parseCabinClass, CabinClassError } from "../utils/flightCabin.js";
+import { annotateSeatAvailability } from "../utils/seatMap.js";
 
 const duffelService = new DuffelService();
 
@@ -55,80 +58,39 @@ export const searchFlights = async (req, res) => {
       });
     }
 
-        if (!iataCodeRegex.test(destinationLocationCode)) {
+    if (!iataCodeRegex.test(destinationLocationCode)) {
       return res.status(400).json({
         success: false,
         error: { message: "Invalid IATA code format for destinationLocationCode", code: "VALIDATION_ERROR" },
       });
     }
 
-    const parseAgeList = (ageList) => {
-      if (Array.isArray(ageList)) return ageList.map((value) => Number.parseInt(value, 10)).filter(Number.isFinite);
-      if (typeof ageList === "string") {
-        return ageList
-          .split(",")
-          .map((value) => Number.parseInt(value.trim(), 10))
-          .filter(Number.isFinite);
+    // Counts and ages must be real: every child and infant needs an actual age (on the final flight date).
+    let passengerSearch;
+    try {
+      passengerSearch = parseSearchPassengers({ adults, children, infants, childrenAges, infantAges });
+    } catch (error) {
+      if (error instanceof SearchPassengerError) {
+        return res.status(400).json({
+          success: false,
+          error: { message: error.message, code: "VALIDATION_ERROR" },
+        });
       }
-      return [];
-    };
-
-    const childCount = children ? parseInt(children, 10) : 0;
-    const infantCount = infants ? parseInt(infants, 10) : 0;
-    const childrenAgeList = parseAgeList(childrenAges);
-    const infantAgeList = parseAgeList(infantAges);
-
-    const isValidChildAge = (age) => Number.isInteger(age) && age >= 2 && age <= 11;
-    const isValidInfantAge = (age) => Number.isInteger(age) && age >= 0 && age <= 2;
-
-    if (childrenAgeList.length > 0 && childrenAgeList.length !== childCount) {
-      return res.status(400).json({
-        success: false,
-        error: {
-          message: "childrenAges must contain exactly as many entries as the children count",
-          code: "VALIDATION_ERROR",
-        },
-      });
+      throw error;
     }
 
-    if (childrenAgeList.some((age) => !isValidChildAge(age))) {
-      return res.status(400).json({
-        success: false,
-        error: {
-          message: "Each children age must be an integer between 2 and 11",
-          code: "VALIDATION_ERROR",
-        },
-      });
-    }
-
-    if (infantAgeList.length > 0 && infantAgeList.length !== infantCount) {
-      return res.status(400).json({
-        success: false,
-        error: {
-          message: "infantAges must contain exactly as many entries as the infants count",
-          code: "VALIDATION_ERROR",
-        },
-      });
-    }
-
-    if (infantAgeList.some((age) => !isValidInfantAge(age))) {
-      return res.status(400).json({
-        success: false,
-        error: {
-          message: "Each infant age must be an integer between 0 and 2",
-          code: "VALIDATION_ERROR",
-        },
-      });
-    }
-
-    if (infantAgeList.length > 0 && infantAgeList.length !== infantCount) {
-      return res.status(400).json({
-        success: false,
-        error: {
-          message: "infantAges must contain exactly as many entries as the infants count",
-          code: "VALIDATION_ERROR",
-        },
-      });
+    // travelClass must be a real Duffel cabin class; unknown values are rejected, not turned into economy.
+    let cabinClass;
+    try {
+      cabinClass = parseCabinClass(travelClass);
+    } catch (error) {
+      if (error instanceof CabinClassError) {
+        return res.status(400).json({
+          success: false,
+          error: { message: error.message, code: "VALIDATION_ERROR" },
+        });
+      }
+      throw error;
     }
 
     const searchParams = {
@@ -136,12 +98,8 @@ export const searchFlights = async (req, res) => {
       destinationLocationCode: destinationLocationCode.toUpperCase(),
       departureDate,
       returnDate,
-      adults: adults ? parseInt(adults, 10) : 1,
-      children: childCount,
-      infants: infantCount,
-      childrenAges: childrenAgeList,
-      infantAges: infantAgeList,
-      travelClass,
+      ...passengerSearch,
+      travelClass: cabinClass,
       max: max ? parseInt(max, 10) : 50,
       nonStop: nonStop === "true" || nonStop === true,
     };
@@ -149,7 +107,7 @@ export const searchFlights = async (req, res) => {
     //call service 
     const result = await duffelService.searchFlightOffers(searchParams);
 
-      if (!result.success) {
+    if (!result.success) {
       return res.status(result.error.status || 500).json(result);
     }
 
@@ -262,7 +220,7 @@ export const getAirlineByCode = async (req, res) => {
 
     const { iataCode } = req.params;
 
-        if (!iataCode) {
+    if (!iataCode) {
       return res.status(400).json({
         success: false,
         error: { message: "Missing required parameter: iataCode", code: "VALIDATION_ERROR" },
@@ -304,7 +262,7 @@ export const getSeatMap = async (req, res) => {
 
     console.log("[getSeatMap Controller] Received offerId:", offerId)
 
-        if (!offerId || offerId === "undefined") {
+    if (!offerId || offerId === "undefined") {
       return res.status(400).json({
         success: false,
         error: { message: "Missing required parameter: offerId", code: "VALIDATION_ERROR" },
@@ -324,7 +282,7 @@ export const getSeatMap = async (req, res) => {
       return res.status(result.error.status || 500).json(result);
     }
 
-    return res.status(200).json(result);
+    return res.status(200).json({ ...result, data: annotateSeatAvailability(result.data) });
   } catch (error) {
     console.error("getSeatMap error:", error);
     return res.status(500).json({
